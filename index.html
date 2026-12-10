@@ -294,7 +294,19 @@ $('#bCopy').onclick=async()=>{
 };
 
 /* ---------- 휴대폰 음성 출력 (문장 단위 엔진, 다시 듣기) ---------- */
-let ttsBusy=false,voices=[],last=null;
+let ttsBusy=false,voices=[],last=null,micIn=null,micSrc=null;
+/* Android는 마이크가 켜져 있으면 휴대폰이 '통화 모드'로 바뀌어 스피커 소리가 꺼지거나 수화기로 나감.
+   그래서 (1) 에코 제거를 끄고 (2) 통역 음성을 읽는 동안에는 마이크를 잠깐 놓았다가 다시 잡는다. */
+const MIC={audio:{echoCancellation:!ANDROID,noiseSuppression:true,autoGainControl:true,channelCount:1}};
+async function micOn(){
+  if(!ctx||!micIn||micSrc)return;
+  stream=await navigator.mediaDevices.getUserMedia(MIC);
+  micSrc=ctx.createMediaStreamSource(stream);micSrc.connect(micIn);
+}
+function micOff(){
+  try{micSrc&&micSrc.disconnect()}catch(e){}micSrc=null;
+  try{stream&&stream.getTracks().forEach(t=>t.stop())}catch(e){}stream=null;
+}
 const loadV=()=>{try{voices=speechSynthesis.getVoices()}catch(e){}};
 if(window.speechSynthesis){loadV();speechSynthesis.onvoiceschanged=loadV}
 function pickVoice(lang){
@@ -306,12 +318,14 @@ function speak(text,lang){
   return new Promise(res=>{
     if(!S.speak||!window.speechSynthesis||!text){res();return}
     ttsBusy=true;let done=false;
-    const fin=()=>{if(done)return;done=true;setTimeout(()=>{ttsBusy=false;res()},250)};
+    const hold=ANDROID&&running&&!!micSrc;if(hold)micOff();
+    const fin=()=>{if(done)return;done=true;setTimeout(()=>{ttsBusy=false;if(hold&&running)micOn().catch(()=>status('마이크를 다시 켜지 못했습니다. 버튼을 다시 누르세요',true));res()},250)};
     const u=new SpeechSynthesisUtterance(text);
     u.lang=lang==='ko'?'ko-KR':L.tts;const v=pickVoice(lang);if(v)u.voice=v;u.rate=S.rate;
     u.volume=1;u.onend=fin;u.onerror=fin;
     if(speechSynthesis.speaking||speechSynthesis.pending)speechSynthesis.cancel();
-    speechSynthesis.resume();speechSynthesis.speak(u);
+    const go=()=>{speechSynthesis.resume();speechSynthesis.speak(u)};
+    if(hold)setTimeout(go,150);else go(); // 마이크를 놓은 뒤 소리 경로가 바뀔 시간을 줌
     setTimeout(fin,Math.max(5000,text.length*180/S.rate));
   });
 }
@@ -507,11 +521,12 @@ function LiveEngine(onFail){
     if(ot&&ot.text){if(!s.outB)s.lat=performance.now()-(s.t0||performance.now());s.outB+=ot.text;got=true}
     (c.modelTurn?.parts||[]).forEach(p=>{if(p.inlineData&&p.inlineData.data){playPcm(p.inlineData.data);got=true}});
     if(s.outB&&(got||it)){show({src:other(s.target),transcript:s.inB.trim(),translation:s.outB.trim()},s.lat);status(s.target==='ko'?L.name+' → 한국어':L.from)}
-    clearTimeout(s.timer);
-    if(c.turnComplete||c.generationComplete)fin(s);else s.timer=setTimeout(()=>fin(s),phoneVoice()?1100:1800);
+    if(c.turnComplete||c.generationComplete)fin(s);
+    else if(got){clearTimeout(s.timer);s.timer=setTimeout(()=>fin(s),phoneVoice()?1000:1800)}
+    else if(!s.outB&&it&&it.text){clearTimeout(s.timer);s.timer=setTimeout(()=>fin(s),5000)}
   }
   function fin(s){
-    clearTimeout(s.timer);
+    clearTimeout(s.timer);s.timer=null;
     if(s.outB){record({src:other(s.target),transcript:s.inB.trim(),translation:s.outB.trim()});if(phoneVoice()){const t=s.outB.trim(),lg=s.target;sayQ=sayQ.then(()=>speak(t,lg))}}
     s.inB='';s.outB='';s.t0=0;if(running)status('실시간으로 듣고 있어요');
   }
@@ -550,13 +565,11 @@ async function start(){
     audioSession();
     ctx=new AC();await ctx.resume();outNode=makeOut(ctx);ctx.onstatechange=()=>{if(running)wakeAudio()};
     if(window.speechSynthesis){const u=new SpeechSynthesisUtterance(' ');u.volume=0;speechSynthesis.speak(u)}
-    stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true,channelCount:1}});
-    const src=ctx.createMediaStreamSource(stream);
     // 말소리 대역만 통과: 저음 웅웅거림(80Hz 미만)과 고음 잡음(7kHz 초과) 제거
     const hp=ctx.createBiquadFilter();hp.type='highpass';hp.frequency.value=80;
     const lp=ctx.createBiquadFilter();lp.type='lowpass';lp.frequency.value=7000;
     proc=ctx.createScriptProcessor(2048,1,1);const mute=ctx.createGain();mute.gain.value=0;
-    src.connect(hp);hp.connect(lp);lp.connect(proc);proc.connect(mute);mute.connect(ctx.destination);
+    micIn=hp;await micOn();hp.connect(lp);lp.connect(proc);proc.connect(mute);mute.connect(ctx.destination);
     engine=makeEngine();
     proc.onaudioprocess=e=>{if(engine)engine.onAudio(e.inputBuffer.getChannelData(0),ctx.sampleRate)};
     running=true;mic.classList.remove('off');mic.setAttribute('aria-label','통역 멈추기');meter();
@@ -572,7 +585,7 @@ function stop(){
   try{engine&&engine.stop()}catch(e){}engine=null;
   stopPlayback();
   try{proc&&(proc.onaudioprocess=null,proc.disconnect())}catch(e){}
-  try{stream&&stream.getTracks().forEach(t=>t.stop())}catch(e){}
+  micOff();micIn=null;
   try{ctx&&ctx.close()}catch(e){}
   try{wake&&wake.release()}catch(e){}
   try{outEl&&(outEl.srcObject=null)}catch(e){}sayQ=Promise.resolve();

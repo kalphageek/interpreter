@@ -8,7 +8,9 @@
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="통역기">
 <link rel="preconnect" href="https://generativelanguage.googleapis.com" crossorigin>
-<link rel="manifest" href="data:application/manifest+json,%7B%22name%22%3A%22%EB%8B%A4%EA%B5%AD%EC%96%B4%20%ED%86%B5%EC%97%AD%EA%B8%B0%22%2C%22short_name%22%3A%22%ED%86%B5%EC%97%AD%EA%B8%B0%22%2C%22display%22%3A%22standalone%22%2C%22background_color%22%3A%22%23F4F1EA%22%2C%22theme_color%22%3A%22%23F6C445%22%7D">
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
 <title>다국어 통역기</title>
 <style>
 /* VOICE: 마주 앉은 두 사람 사이에 놓인 통역 카드. 조용하고 크고 분명하게.
@@ -29,7 +31,7 @@ body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 -apple-system,
  padding:env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left)}
 header{display:flex;align-items:center;gap:8px;padding:10px 14px}
 header h1{font-size:17px;margin:0;font-weight:700;letter-spacing:-.01em;white-space:nowrap}
-#lang{flex:1;max-width:220px;font:inherit;font-size:16px;font-weight:700;min-height:40px;padding:6px 10px;border-radius:12px;border:1px solid var(--line);background:var(--es);color:var(--esink)}
+#lang{width:auto;font:inherit;font-size:24px;line-height:1;font-weight:700;min-height:40px;padding:6px 10px;border-radius:12px;border:1px solid var(--line);background:var(--es);color:var(--esink)}
 .sp{flex:1}
 #mode{font-size:12px;font-weight:700;padding:3px 8px;border-radius:99px;background:var(--line);white-space:nowrap}
 .ib{appearance:none;border:0;background:transparent;color:inherit;font:inherit;min-width:44px;height:44px;border-radius:12px;display:inline-grid;place-items:center;cursor:pointer;padding:0 10px}
@@ -221,11 +223,12 @@ function setLang(id,quiet){
   L=LANGS[id]||LANGS.es;S.lang=LANGS[id]?id:'es';
   const st2=document.documentElement.style;st2.setProperty('--es',`light-dark(${L.c[0]},${L.c[1]})`);st2.setProperty('--esink',`light-dark(${L.c[2]},${L.c[3]})`);
   document.querySelector('meta[name=theme-color]').content=L.c[0];
-  $('#nEs').textContent=L.native;$('#lang').value=S.lang;$('#ctxEx').textContent='인식률을 높여 줍니다. '+L.ctx;
+  $('#nEs').textContent=L.native;$('#lang').value=S.lang;$('#lang').setAttribute('aria-label','통역할 외국어: '+L.name);$('#lang').title=L.name;$('#ctxEx').textContent='인식률을 높여 줍니다. '+L.ctx;
   if(!quiet){const x=$('#xEs');x.textContent=L.ph;x.classList.add('ph');$('#tEs').textContent='';$('#sEs').textContent='';
     const k=$('#xKo');k.textContent='아래 버튼을 누르고 말씀하세요. '+L.name+'와 한국어를 자동으로 알아듣고 통역합니다.';k.classList.add('ph');$('#tKo').textContent='';$('#sKo').textContent='';}
 }
-['#lang','#iLang'].forEach(sel=>{$(sel).innerHTML=Object.entries(LANGS).map(([k,v])=>`<option value="${k}">${v.label} ⇄ 한국어</option>`).join('')});
+$('#iLang').innerHTML=Object.entries(LANGS).map(([k,v])=>`<option value="${k}">${v.label} ⇄ 한국어</option>`).join('');
+$('#lang').innerHTML=Object.entries(LANGS).map(([k,v])=>`<option value="${k}">${v.label.split(' ')[0]}</option>`).join(''); // 위쪽 메뉴는 국기만
 setLang(S.lang);
 $('#lang').onchange=()=>{const v=$('#lang').value;S.lang=v;save();setLang(v);if(running){stop();start()}};
 applyUI();
@@ -581,6 +584,7 @@ mic.onclick=()=>running?stop():start();
 document.addEventListener('visibilitychange',()=>{if(document.hidden&&running){stop();status('화면을 벗어나 멈췄습니다. 다시 누르세요')}});
 
 if(!S.key)status('설정(⚙)에서 Gemini API 키를 먼저 입력하세요');
+if('serviceWorker' in navigator&&location.protocol==='https:')navigator.serviceWorker.register('sw.js').catch(()=>{});
 }
 </script>
 </body>

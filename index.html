@@ -112,7 +112,7 @@ a{color:var(--red)}
 </div>
 
 <dialog id="dSet"><form class="dlg" id="fSet">
-  <h2>설정</h2>
+  <h2>설정 <small style="font-size:12px;font-weight:500;color:var(--mute)">버전 2026.12.10-c</small></h2>
   <label>Gemini API 키
     <input type="password" id="iKey" autocomplete="off" placeholder="AIza…">
     <small><a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey</a>에서 무료로 발급받을 수 있습니다. 키는 이 기기에만 저장됩니다.</small>
@@ -322,7 +322,10 @@ function speak(text,lang){
     const fin=()=>{if(done)return;done=true;setTimeout(()=>{ttsBusy=false;if(hold&&running)micOn().catch(()=>status('마이크를 다시 켜지 못했습니다. 버튼을 다시 누르세요',true));res()},250)};
     const u=new SpeechSynthesisUtterance(text);
     u.lang=lang==='ko'?'ko-KR':L.tts;const v=pickVoice(lang);if(v)u.voice=v;u.rate=S.rate;
-    u.volume=1;u.onend=fin;u.onerror=fin;
+    let started=false;u.volume=1;u.onend=fin;
+    u.onstart=()=>{started=true;status('🔊 읽는 중…')};
+    u.onerror=e=>{status('폰 음성 오류: '+(e.error||'알 수 없음')+" — 설정에서 '실시간 엔진 음성'을 AI 음성으로 바꿔 보세요",true);fin()};
+    setTimeout(()=>{if(!started&&!done)status("폰 음성이 시작되지 않았습니다 — 설정에서 '실시간 엔진 음성'을 AI 음성으로 바꿔 보세요",true)},2500);
     if(speechSynthesis.speaking||speechSynthesis.pending)speechSynthesis.cancel();
     const go=()=>{speechSynthesis.resume();speechSynthesis.speak(u)};
     if(hold)setTimeout(go,150);else go(); // 마이크를 놓은 뒤 소리 경로가 바뀔 시간을 줌
@@ -470,19 +473,40 @@ function audioSession(){try{if(navigator.audioSession)navigator.audioSession.typ
 let outEl=null,sayQ=Promise.resolve(); // 폰 음성은 순서대로 이어서 읽음
 function makeOut(c){ // 음량을 키우고(×1.8) 압축기로 찢어지는 소리를 막음
   const g=c.createGain();g.gain.value=1.8;const k=c.createDynamicsCompressor();k.threshold.value=-10;k.ratio.value=6;g.connect(k);
-  if(ANDROID&&c.createMediaStreamDestination){ // Android: 통화 음량 대신 미디어 음량으로 나가도록 <audio> 요소를 거침
-    const d=c.createMediaStreamDestination();k.connect(d);
-    try{if(!outEl){outEl=new Audio();outEl.autoplay=true}outEl.srcObject=d.stream;outEl.play().catch(()=>{})}catch(e){k.connect(c.destination)}
-  }else k.connect(c.destination);
+  k.connect(c.destination);
   return g}
 function wakeAudio(){if(ctx&&ctx.state!=='running'&&ctx.state!=='closed')ctx.resume().catch(()=>{})}
+let pend=[];
 function playPcm(b){
   if(!ctx||!S.speak||phoneVoice())return;
+  if(ANDROID){pend.push(b);return} // Android는 문장이 끝나면 한 번에 일반 오디오 파일처럼 재생
   const bin=atob(b),n=bin.length>>1,buf=ctx.createBuffer(1,n,24000),ch=buf.getChannelData(0);
   for(let i=0;i<n;i++){let v=bin.charCodeAt(i*2)|(bin.charCodeAt(i*2+1)<<8);if(v>=0x8000)v-=0x10000;ch[i]=v/0x8000}
   wakeAudio();const s=ctx.createBufferSource();s.buffer=buf;s.connect(outNode||ctx.destination);
   playHead=Math.max(playHead,ctx.currentTime+0.03);s.start(playHead);playHead+=buf.duration;
   playing.push(s);s.onended=()=>{playing=playing.filter(x=>x!==s)};
+}
+function wavFromPcm24(parts){
+  const bins=parts.map(p=>atob(p));let n=0;bins.forEach(x=>n+=x.length);
+  const by=new Uint8Array(44+n),dv=new DataView(by.buffer);
+  const w=(p,t)=>{for(let i=0;i<t.length;i++)by[p+i]=t.charCodeAt(i)};
+  w(0,'RIFF');dv.setUint32(4,36+n,true);w(8,'WAVE');w(12,'fmt ');dv.setUint32(16,16,true);dv.setUint16(20,1,true);dv.setUint16(22,1,true);
+  dv.setUint32(24,24000,true);dv.setUint32(28,48000,true);dv.setUint16(32,2,true);dv.setUint16(34,16,true);w(36,'data');dv.setUint32(40,n,true);
+  let o=44;bins.forEach(x=>{for(let i=0;i<x.length;i++)by[o++]=x.charCodeAt(i)});
+  return new Blob([by],{type:'audio/wav'});
+}
+function playWav(parts){ // 마이크를 놓고 → 재생 → 끝나면 다시 켬
+  return new Promise(res=>{
+    if(!parts.length){res();return}
+    ttsBusy=true;const hold=running&&!!micSrc;if(hold)micOff();
+    if(!outEl)outEl=new Audio();
+    const url=URL.createObjectURL(wavFromPcm24(parts));let done=false;
+    const fin=()=>{if(done)return;done=true;URL.revokeObjectURL(url);setTimeout(()=>{ttsBusy=false;if(hold&&running)micOn().catch(()=>{});res()},200)};
+    outEl.onended=fin;outEl.onerror=()=>{status('AI 음성 재생 오류',true);fin()};
+    outEl.src=url;outEl.volume=1;
+    setTimeout(()=>outEl.play().then(()=>status('🔊 읽는 중…')).catch(e=>{status('AI 음성 재생이 막혔습니다: '+(e.name||e),true);fin()}),150);
+    setTimeout(fin,60000);
+  });
 }
 function stopPlayback(){playing.forEach(s=>{try{s.stop()}catch(e){}});playing=[];playHead=0}
 
@@ -527,7 +551,8 @@ function LiveEngine(onFail){
   }
   function fin(s){
     clearTimeout(s.timer);s.timer=null;
-    if(s.outB){record({src:other(s.target),transcript:s.inB.trim(),translation:s.outB.trim()});if(phoneVoice()){const t=s.outB.trim(),lg=s.target;sayQ=sayQ.then(()=>speak(t,lg))}}
+    if(s.outB){record({src:other(s.target),transcript:s.inB.trim(),translation:s.outB.trim()});if(phoneVoice()){const t=s.outB.trim(),lg=s.target;sayQ=sayQ.then(()=>speak(t,lg))}
+      else if(ANDROID){const p=pend;pend=[];sayQ=sayQ.then(()=>playWav(p))}}
     s.inB='';s.outB='';s.t0=0;if(running)status('실시간으로 듣고 있어요');
   }
   this.start=async()=>{
@@ -588,7 +613,7 @@ function stop(){
   micOff();micIn=null;
   try{ctx&&ctx.close()}catch(e){}
   try{wake&&wake.release()}catch(e){}
-  try{outEl&&(outEl.srcObject=null)}catch(e){}sayQ=Promise.resolve();
+  try{outEl&&outEl.pause()}catch(e){}pend=[];sayQ=Promise.resolve();
   proc=stream=ctx=wake=null;outNode=null;level=0;
   mic.classList.add('off');mic.setAttribute('aria-label','통역 시작');mic.style.setProperty('--lv',0);
   status('대기 중');

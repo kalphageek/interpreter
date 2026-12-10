@@ -118,6 +118,13 @@ a{color:var(--red)}
   <label>외국어
     <select id="iLang"></select>
   </label>
+  <label>실시간 엔진 음성
+    <select id="iVoice">
+      <option value="auto">자동 (Android는 폰 음성)</option>
+      <option value="phone">폰 음성 — 소리가 안 나올 때</option>
+      <option value="model">AI 음성 — 더 자연스럽고 빠름</option>
+    </select>
+  </label>
   <label>통역 엔진
     <select id="iEngine">
       <option value="live">실시간 — 말하는 도중에 통역 (가장 빠름)</option>
@@ -160,7 +167,9 @@ const $=s=>document.querySelector(s);
 const API='https://generativelanguage.googleapis.com/v1beta';
 const WS='wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=';
 const LIVE_MODEL='gemini-3.5-live-translate-preview';
-const DEF={key:'',engine:'live',model:'gemini-3.5-flash-lite',sens:6,silence:650,rate:1.05,speak:true,flip:false,polite:'해요체',ctx:'',lang:'es'};
+const DEF={key:'',engine:'live',model:'gemini-3.5-flash-lite',sens:6,silence:650,rate:1.05,speak:true,flip:false,polite:'해요체',ctx:'',lang:'es',voice:'auto'};
+const ANDROID=/Android/i.test(navigator.userAgent);
+const phoneVoice=()=>S.voice==='phone'||(S.voice==='auto'&&ANDROID);
 let S={...DEF};
 try{S={...DEF,...JSON.parse(localStorage.getItem('interp_multi.s')||'{}')}}catch(e){}
 let H=[];try{H=JSON.parse(localStorage.getItem('interp_multi.h')||'[]')}catch(e){}
@@ -237,7 +246,7 @@ function record(r){if(!r.translation)return;r.t=Date.now();H.push({lang:S.lang,s
 /* settings */
 const dSet=$('#dSet');
 function fillSet(){
-  $('#iKey').value=S.key;$('#iEngine').value=S.engine;$('#iLang').value=S.lang;
+  $('#iKey').value=S.key;$('#iEngine').value=S.engine;$('#iLang').value=S.lang;$('#iVoice').value=S.voice;
   const known=[...$('#iModel').options].some(o=>o.value===S.model);
   $('#iModel').value=known?S.model:'custom';$('#iModelC').hidden=known;$('#iModelC').value=known?'':S.model;
   $('#iCtx').value=S.ctx;$('#iPolite').value=S.polite;$('#iSens').value=S.sens;$('#iSil').value=S.silence;$('#iRate').value=S.rate;lbl();
@@ -251,7 +260,7 @@ $('#bCancel').onclick=e=>{e.preventDefault();dSet.close()};
 $('#bSave').onclick=e=>{
   e.preventDefault();
   const was=S.engine,wasL=S.lang;
-  S.key=$('#iKey').value.trim();S.engine=$('#iEngine').value;S.lang=$('#iLang').value;
+  S.key=$('#iKey').value.trim();S.engine=$('#iEngine').value;S.lang=$('#iLang').value;S.voice=$('#iVoice').value;
   S.model=$('#iModel').value==='custom'?($('#iModelC').value.trim()||DEF.model):$('#iModel').value;
   S.ctx=$('#iCtx').value.trim().slice(0,600);S.polite=$('#iPolite').value;S.sens=+$('#iSens').value;S.silence=+$('#iSil').value;S.rate=+$('#iRate').value;
   save();setLang(S.lang,true);applyUI();dSet.close();
@@ -305,7 +314,7 @@ function speak(text,lang){
 }
 $('#bTest').onclick=async()=>{
   audioSession();const AC=window.AudioContext||window.webkitAudioContext;const c=ctx||new AC();try{await c.resume()}catch(e){}
-  const o=c.createOscillator(),g=c.createGain();o.frequency.value=660;g.gain.value=0.4;o.connect(g);g.connect(ctx?(outNode||c.destination):c.destination);
+  const o=c.createOscillator(),g=c.createGain();o.frequency.value=660;g.gain.value=0.4;o.connect(g);g.connect(ctx?(outNode||c.destination):makeOut(c));
   o.start();o.stop(c.currentTime+0.35);
   setTimeout(()=>{if(!window.speechSynthesis){status('이 브라우저는 음성 합성을 지원하지 않습니다',true);return}
     const u=new SpeechSynthesisUtterance('소리 테스트입니다');u.lang='ko-KR';u.volume=1;const v=pickVoice('ko');if(v)u.voice=v;
@@ -441,11 +450,17 @@ function call(body){
    (echoTargetLanguage:false → 이미 목표 언어인 말에는 침묵) */
 let playHead=0,playing=[],outNode=null;
 function audioSession(){try{if(navigator.audioSession)navigator.audioSession.type='play-and-record'}catch(e){}}
+let outEl=null,sayQ=Promise.resolve(); // 폰 음성은 순서대로 이어서 읽음
 function makeOut(c){ // 음량을 키우고(×1.8) 압축기로 찢어지는 소리를 막음
-  const g=c.createGain();g.gain.value=1.8;const k=c.createDynamicsCompressor();k.threshold.value=-10;k.ratio.value=6;g.connect(k);k.connect(c.destination);return g}
+  const g=c.createGain();g.gain.value=1.8;const k=c.createDynamicsCompressor();k.threshold.value=-10;k.ratio.value=6;g.connect(k);
+  if(ANDROID&&c.createMediaStreamDestination){ // Android: 통화 음량 대신 미디어 음량으로 나가도록 <audio> 요소를 거침
+    const d=c.createMediaStreamDestination();k.connect(d);
+    try{if(!outEl){outEl=new Audio();outEl.autoplay=true}outEl.srcObject=d.stream;outEl.play().catch(()=>{})}catch(e){k.connect(c.destination)}
+  }else k.connect(c.destination);
+  return g}
 function wakeAudio(){if(ctx&&ctx.state!=='running'&&ctx.state!=='closed')ctx.resume().catch(()=>{})}
 function playPcm(b){
-  if(!ctx||!S.speak)return;
+  if(!ctx||!S.speak||phoneVoice())return;
   const bin=atob(b),n=bin.length>>1,buf=ctx.createBuffer(1,n,24000),ch=buf.getChannelData(0);
   for(let i=0;i<n;i++){let v=bin.charCodeAt(i*2)|(bin.charCodeAt(i*2+1)<<8);if(v>=0x8000)v-=0x10000;ch[i]=v/0x8000}
   wakeAudio();const s=ctx.createBufferSource();s.buffer=buf;s.connect(outNode||ctx.destination);
@@ -490,11 +505,11 @@ function LiveEngine(onFail){
     (c.modelTurn?.parts||[]).forEach(p=>{if(p.inlineData&&p.inlineData.data){playPcm(p.inlineData.data);got=true}});
     if(s.outB&&(got||it)){show({src:other(s.target),transcript:s.inB.trim(),translation:s.outB.trim()},s.lat);status(s.target==='ko'?L.name+' → 한국어':L.from)}
     clearTimeout(s.timer);
-    if(c.turnComplete||c.generationComplete)fin(s);else s.timer=setTimeout(()=>fin(s),1800);
+    if(c.turnComplete||c.generationComplete)fin(s);else s.timer=setTimeout(()=>fin(s),phoneVoice()?1100:1800);
   }
   function fin(s){
     clearTimeout(s.timer);
-    if(s.outB)record({src:other(s.target),transcript:s.inB.trim(),translation:s.outB.trim()});
+    if(s.outB){record({src:other(s.target),transcript:s.inB.trim(),translation:s.outB.trim()});if(phoneVoice()){const t=s.outB.trim(),lg=s.target;sayQ=sayQ.then(()=>speak(t,lg))}}
     s.inB='';s.outB='';s.t0=0;if(running)status('실시간으로 듣고 있어요');
   }
   this.start=async()=>{
@@ -506,7 +521,7 @@ function LiveEngine(onFail){
   this.onAudio=(d,rate)=>{
     const rms=rmsOf(d);level=Math.min(1,rms/0.12);
     // 통역 음성이 나오는 동안에는 마이크 대신 무음을 보내서, 통역 음성을 다시 통역하는 일을 막음
-    const mute=ctx&&ctx.currentTime<playHead+0.25;
+    const mute=(ctx&&ctx.currentTime<playHead+0.25)||ttsBusy;
     if(!mute&&rms<thr(nf))nf=Math.min(0.05,nf*0.97+rms*0.03);
     const ratio=rate/16000;let t=rs;
     while(t<d.length-1){const i=Math.floor(t),f=t-i,a=i<0?d[0]:d[i],b=d[i+1];pcm.push(mute?0:a+(b-a)*f);t+=ratio}
@@ -557,6 +572,7 @@ function stop(){
   try{stream&&stream.getTracks().forEach(t=>t.stop())}catch(e){}
   try{ctx&&ctx.close()}catch(e){}
   try{wake&&wake.release()}catch(e){}
+  try{outEl&&(outEl.srcObject=null)}catch(e){}sayQ=Promise.resolve();
   proc=stream=ctx=wake=null;outNode=null;level=0;
   mic.classList.add('off');mic.setAttribute('aria-label','통역 시작');mic.style.setProperty('--lv',0);
   status('대기 중');
